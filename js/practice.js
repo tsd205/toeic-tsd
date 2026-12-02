@@ -1,5 +1,4 @@
-
-/* TOEIC TSD - Practice + Midnight Study */
+/* TOEIC TSD - Practice + Midnight Study + Gemini AI */
 
 (async () => {
   const user = await requireLogin();
@@ -223,6 +222,8 @@
     $("testName").textContent =
       names.get(words[index].test_id) || "Test";
 
+    graded = false;
+
     form.reset();
     feedback.replaceChildren();
 
@@ -232,35 +233,128 @@
     $("answerEnglish").focus();
   }
 
-  // ===== KIỂM TRA ĐÁP ÁN =====
+  // ===== KIỂM TRA ĐÁP ÁN + GEMINI AI =====
 
-  form.onsubmit = e => {
+  let grading = false;
+  let graded = false;
+
+  form.onsubmit = async e => {
     e.preventDefault();
+
+    if (grading || graded) return;
 
     const word = words[index];
 
     const englishInput = $("answerEnglish");
     const vietnameseInput = $("answerVietnamese");
 
-    const en =
-      normalizeAnswer(englishInput.value) ===
-      normalizeAnswer(word.english);
+    const english = englishInput.value.trim();
+    const vietnamese = vietnameseInput.value.trim();
 
-    const vi = String(word.vietnamese ?? "")
-      .split(";")
-      .some(
-        meaning =>
-          normalizeAnswer(vietnameseInput.value) ===
-          normalizeAnswer(meaning)
+    // ===== CHẤM TIẾNG ANH =====
+
+    const normalizeEnglish = value =>
+      String(value ?? "")
+        .normalize("NFC")
+        .trim()
+        .toLowerCase();
+
+    const en =
+      !!english &&
+      normalizeEnglish(english) ===
+      normalizeEnglish(word.english);
+
+    // ===== CHẤM NGHĨA TIẾNG VIỆT =====
+
+    const expected = String(word.vietnamese ?? "");
+
+    const normalized = normalizeAnswer(vietnamese);
+
+    let vi =
+      !!normalized &&
+      [expected, ...expected.split(/[,;\/]/)]
+        .some(
+          meaning =>
+            normalizeAnswer(meaning) === normalized
+        );
+
+    // ===== GỌI GEMINI NẾU KHÁC ĐÁP ÁN =====
+
+    if (!vi && vietnamese) {
+      grading = true;
+
+      const controls = Array.from(form.elements)
+        .filter(el => "disabled" in el);
+
+      const previous = controls.map(
+        el => el.disabled
       );
+
+      controls.forEach(el => {
+        el.disabled = true;
+      });
+
+      feedback.textContent =
+        "Đang kiểm tra nghĩa bằng AI...";
+
+      try {
+        const { data, error } =
+          await supabaseClient.functions.invoke(
+            "grade-vietnamese",
+            {
+              body: {
+                vocabulary_id: word.id,
+                answer: vietnamese
+              }
+            }
+          );
+
+        if (
+          error ||
+          !data ||
+          data.correct === null ||
+          !["correct", "incorrect"].includes(
+            data.verdict
+          ) ||
+          typeof data.correct !== "boolean" ||
+          data.correct !== (data.verdict === "correct")
+        ) {
+          throw new Error(
+            "AI chưa xác minh được nghĩa"
+          );
+        }
+
+        // AI chấp nhận thì đúng hoàn toàn
+        // AI không chấp nhận thì sai
+
+        vi = data.correct;
+
+      } catch (error) {
+        feedback.textContent =
+          "AI chưa chấm được. Vui lòng bấm Kiểm tra để thử lại.";
+
+        return;
+
+      } finally {
+        controls.forEach((el, i) => {
+          el.disabled = previous[i];
+        });
+
+        grading = false;
+      }
+    }
+
+    graded = true;
+
+    // ===== CỘNG ĐIỂM =====
 
     if (en) englishCorrect++;
     if (vi) vietnameseCorrect++;
 
     submitted.push({
       word,
-      submitted_english: englishInput.value.trim(),
-      submitted_vietnamese: vietnameseInput.value.trim(),
+      submitted_english: english,
+      submitted_vietnamese: vietnamese,
       en,
       vi
     });
@@ -314,7 +408,13 @@
       return;
     }
 
-    // Không can thiệp khi đang nhập bằng bộ gõ tiếng Việt
+    // Không gửi thêm khi AI đang chấm
+
+    if (grading) {
+      event.preventDefault();
+      return;
+    }
+
     const target = event.target;
 
     if (
@@ -324,7 +424,8 @@
       return;
     }
 
-    // Đã chấm xong: Enter chuyển sang từ tiếp theo
+    // Đã chấm xong: Enter chuyển từ
+
     if (
       !exercise.hidden &&
       !next.hidden &&
@@ -335,8 +436,7 @@
       return;
     }
 
-    // Đang nhập: Enter dùng chức năng kiểm tra
-    // có sẵn của form.
+    // Đang nhập: Enter kiểm tra đáp án
   });
 
   // ===== LƯU KẾT QUẢ VÀO SUPABASE =====
@@ -399,18 +499,31 @@
   // ===== CHUYỂN TỪ / XEM KẾT QUẢ =====
 
   next.onclick = async () => {
+    if (
+      grading ||
+      !graded ||
+      next.hidden ||
+      next.disabled
+    ) {
+      return;
+    }
+
+    graded = false;
+
     index++;
 
     if (index < words.length) {
       render();
 
       // TỰ ĐỘNG ĐỌC TỪ MỚI
+
       speak();
 
       return;
     }
 
     // Kết thúc giọng đọc
+
     ++speechId;
 
     if ("speechSynthesis" in window) {
@@ -425,9 +538,11 @@
     progress.textContent = "Đã hoàn thành!";
 
     const result = $("results");
+
     result.hidden = false;
 
     const h = document.createElement("h2");
+
     h.textContent = "Kết quả luyện tập";
 
     const p = document.createElement("p");
@@ -438,9 +553,11 @@
       `Nghĩa đúng ${vietnameseCorrect}/${words.length}`;
 
     const note = document.createElement("p");
+
     note.textContent = "Đang lưu kết quả...";
 
     const a = document.createElement("a");
+
     a.href = "dashboard.html";
     a.textContent = "← Chọn Test khác";
 
@@ -452,6 +569,7 @@
       note.textContent =
         "✓ Đã lưu kết quả vào tài khoản. " +
         "Xem trong trang Cá nhân.";
+
     } catch (err) {
       note.textContent =
         "⚠ Chưa lưu được kết quả: " +
@@ -465,6 +583,7 @@
 
   render();
 
-  // Tự đọc từ đầu tiên nếu trình duyệt cho phép
+  // Tự đọc từ đầu tiên
+
   speak();
 })();
