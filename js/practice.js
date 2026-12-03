@@ -6,6 +6,8 @@
 
   const $ = id => document.getElementById(id);
   const progress = $("progress");
+  
+  const AI_TIMEOUT = 2147483647;
 
 
   // ===== CHUẨN HÓA ĐÁP ÁN =====
